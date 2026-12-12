@@ -28,8 +28,12 @@ done
 
 # Common compiler flags
 export CFLAGS="-fno-rtti -fno-exceptions -msimd128 -DCORRADE_NO_ASSERT"
-if [ "$BUILD_TYPE" = "Debug" ]; then export CFLAGS+=" -gsource-map"; fi
 export CXXFLAGS="$CFLAGS"
+
+# Ensure reproducible builds
+# https://reproducible-builds.org/docs/source-date-epoch/
+SOURCE_DATE_EPOCH="$(git -c safe.directory=$SOURCE_DIR log -1 --pretty=%ct)" && \
+  export SOURCE_DATE_EPOCH
 
 echo "============================================="
 echo "Environment"

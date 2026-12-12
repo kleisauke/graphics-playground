@@ -5,14 +5,13 @@
 
 namespace GraphicsPlayground {
 
-using namespace Math::Literals;
-
 constexpr Float Distance = 5.0f;
 
 constexpr Float FocusRadius = 1.0f;
 constexpr Float FocusCentering = 0.75f;
 
-constexpr Float RotationSpeed = 90.0f;
+constexpr Float MouseSensitivity = 0.015f;
+constexpr Float AutomaticRotationSpeed = 90.0f;
 
 constexpr Float MinVerticalAngle = -45.0f, MaxVerticalAngle = 60.0f;
 
@@ -41,6 +40,8 @@ Float deltaAngle(Float current, Float target) {
     Float delta = std::fmod(target - current, 360.0f);
     if (delta > 180.0f) {
         delta -= 360.0f;
+    } else if (delta < -180.0f) {
+        delta += 360.0f;
     }
     return delta;
 }
@@ -66,15 +67,15 @@ Float moveTowardsAngle(Float current, Float target, Float maxDelta) {
 
 }  // namespace
 
-OrbitCamera::OrbitCamera(Object3D *parent) : Object(parent) {
+OrbitCamera::OrbitCamera() : Object3D(nullptr) {
     updateOrbitRotation();
 }
 
-void OrbitCamera::focus(const Timeline &timeline, const Vector2 &cameraInput,
+void OrbitCamera::focus(Float dt, const Vector2 &cameraInput,
                         const Vector3 &targetPoint, const Vector3 &upAxis) {
-    updateGravityAlignment(timeline, upAxis);
-    updateFocusPoint(timeline, targetPoint);
-    if (manualRotation(timeline, cameraInput) || automaticRotation(timeline)) {
+    updateGravityAlignment(dt, upAxis);
+    updateFocusPoint(dt, targetPoint);
+    if (manualRotation(cameraInput) || automaticRotation(dt)) {
         constrainAngles();
         updateOrbitRotation();
     }
@@ -86,82 +87,75 @@ void OrbitCamera::focus(const Timeline &timeline, const Vector2 &cameraInput,
     setTransformation(Matrix4::from(lookRotation.toMatrix(), lookPosition));
 }
 
-void OrbitCamera::updateGravityAlignment(const Timeline &timeline,
-                                         const Vector3 &upAxis) {
+void OrbitCamera::updateGravityAlignment(Float dt, const Vector3 &upAxis) {
     Vector3 fromUp =
         gravityAlignment.transformVectorNormalized(Vector3::yAxis());
+
     Deg angle = Math::angle(fromUp, upAxis);
-    Deg maxAngle = Deg{UpAlignmentSpeed * timeline.previousFrameDuration()};
+    Deg maxAngle{UpAlignmentSpeed * dt};
 
     Quaternion newAlignment = fromToRotation(fromUp, upAxis) * gravityAlignment;
-    if (angle <= maxAngle) {
+    if (angle <= maxAngle)
         gravityAlignment = newAlignment;
-    } else {
+    else
         gravityAlignment =
             Math::slerp(gravityAlignment, newAlignment, maxAngle / angle);
-    }
 }
 
-void OrbitCamera::updateFocusPoint(const Timeline &timeline,
-                                   const Vector3 &targetPoint) {
+void OrbitCamera::updateFocusPoint(Float dt, const Vector3 &targetPoint) {
     previousFocusPoint = focusPoint;
     if (FocusRadius > 0.0f) {
         Float distance = Math::Distance::pointPoint(targetPoint, focusPoint);
         Float t = 1.0f;
-        if (distance > 0.01f && FocusCentering > 0.0f) {
-            t = Math::pow(1.0f - FocusCentering,
-                          timeline.previousFrameDuration());
-        }
-        if (distance > FocusRadius) {
+        if (distance > 0.01f && FocusCentering > 0.0f)
+            t = Math::pow(1.0f - FocusCentering, dt);
+        if (distance > FocusRadius)
             t = Math::min(t, FocusRadius / distance);
-        }
+
         focusPoint = Math::lerp(targetPoint, focusPoint, t);
     } else {
         focusPoint = targetPoint;
     }
 }
 
-bool OrbitCamera::manualRotation(const Timeline &timeline,
-                                 const Vector2 &cameraInput) {
-    constexpr Float e = 0.01f;
-    if (cameraInput.x() < -e || cameraInput.x() > e || cameraInput.y() < -e ||
-        cameraInput.y() > e) {
-        orbitAngles +=
-            RotationSpeed * timeline.previousFrameDuration() * cameraInput;
-        lastManualRotationTime = timeline.previousFrameTime();
-        return true;
-    }
-    return false;
+bool OrbitCamera::manualRotation(const Vector2 &cameraInput) {
+    if (cameraInput.isZero())
+        return false;
+
+    orbitAngles += MouseSensitivity * cameraInput;
+    _timeSinceManualRotation = 0.0f;
+
+    return true;
 }
 
-bool OrbitCamera::automaticRotation(const Timeline &timeline) {
-    if (timeline.previousFrameTime() - lastManualRotationTime < AlignDelay) {
+bool OrbitCamera::automaticRotation(Float dt) {
+    _timeSinceManualRotation += dt;
+    if (_timeSinceManualRotation < AlignDelay)
         return false;
-    }
+
     Vector3 alignedDelta =
         gravityAlignment.inverted().transformVectorNormalized(
             focusPoint - previousFocusPoint);
     Vector2 movement{alignedDelta.x(), alignedDelta.z()};
     Float movementDeltaSqr = movement.dot();
-    if (movementDeltaSqr < 0.0001f) {
+    if (movementDeltaSqr < 0.0001f)
         return false;
-    }
 
     Float headingAngle = getAngle(movement / Math::sqrt(movementDeltaSqr));
     Float deltaAbs = Math::abs(deltaAngle(orbitAngles.y(), headingAngle));
     Float rotationChange =
-        RotationSpeed *
-        Math::min(timeline.previousFrameDuration(), movementDeltaSqr);
-    if (deltaAbs < AlignSmoothRange) {
+        AutomaticRotationSpeed * Math::min(dt, movementDeltaSqr);
+    if (deltaAbs < AlignSmoothRange)
         rotationChange *= deltaAbs / AlignSmoothRange;
-    } else if (180.0f - deltaAbs < AlignSmoothRange) {
+    else if (180.0f - deltaAbs < AlignSmoothRange)
         rotationChange *= (180.0f - deltaAbs) / AlignSmoothRange;
-    }
 
     orbitAngles.y() =
         moveTowardsAngle(orbitAngles.y(), headingAngle, rotationChange);
+
     return true;
 }
+
 void OrbitCamera::updateOrbitRotation() {
     orbitRotation =
         Quaternion::rotation(Deg(orbitAngles.y()), Vector3::yAxis()) *
@@ -172,10 +166,9 @@ void OrbitCamera::constrainAngles() {
     orbitAngles.x() =
         Math::clamp(orbitAngles.x(), MinVerticalAngle, MaxVerticalAngle);
 
-    if (orbitAngles.y() < 0.0f) {
+    if (orbitAngles.y() < 0.0f)
         orbitAngles.y() += 360.0f;
-    } else if (orbitAngles.y() >= 360.0f) {
+    else if (orbitAngles.y() >= 360.0f)
         orbitAngles.y() -= 360.0f;
-    }
 }
 }  // namespace GraphicsPlayground

@@ -6,14 +6,25 @@ project(graphics-playground
     DESCRIPTION "Graphics playground"
     LANGUAGES CXX)
 
+# Let's enable C++17
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if (EMSCRIPTEN)
+    add_compile_options(
+        $<$<CONFIG:MinSizeRel>:-Oz>
+        $<$<CONFIG:Debug>:-gsource-map>)
+endif ()
+
 include(FetchContent)
 
 # Enable verbose FetchContent output
 set(FETCHCONTENT_QUIET OFF)
 
-# Bullet Physics SDK
-# https://github.com/bulletphysics/bullet3
-add_subdirectory(third_party/bullet3)
+# Box3D
+# https://github.com/erincatto/box3d
+add_subdirectory(third_party/box3d)
 
 # Dear ImGui
 # https://github.com/ocornut/imgui

@@ -12,7 +12,7 @@
 *.gch
 *.pch
 
-# GCC coverage testing tool files/
+# GCC coverage testing tool files
 *.gcno
 *.gcda
 *.gcov

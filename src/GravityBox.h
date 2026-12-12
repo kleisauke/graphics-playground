@@ -13,8 +13,8 @@ class GravityBox {
                Float innerDistance, Float innerFalloffDistance,
                Float outerDistance, Float outerFalloffDistance);
 
-    Vector3 getGravity(const Vector3 &position);
-    Vector3 getGravity(const Vector3 &position, Vector3 *upAxis);
+    Vector3 getGravity(const Vector3 &position) const;
+    Vector3 getGravity(const Vector3 &position, Vector3 *upAxis) const;
 
  private:
     Float getGravityComponent(Float coordinate, Float distance) const;

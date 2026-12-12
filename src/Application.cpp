@@ -1,18 +1,21 @@
-#include "ColoredDrawable.h"
 #include "GravityBox.h"
 #include "MovingSphere.h"
 #include "OrbitCamera.h"
-#include "Rigidbody.h"
 
 #include <Corrade/Containers/GrowableArray.h>
-#include <Corrade/Containers/Optional.h>
-#include <Magnum/BulletIntegration/DebugDraw.h>
+
+#include <Magnum/GL/Buffer.h>
 #include <Magnum/GL/DefaultFramebuffer.h>
+#include <Magnum/GL/Mesh.h>
 #include <Magnum/GL/Renderer.h>
+#include <Magnum/Math/Color.h>
+#include <Magnum/Math/Matrix4.h>
+#include <Magnum/Math/Quaternion.h>
 #include <Magnum/Math/Time.h>
 #include <Magnum/MeshTools/Compile.h>
 #include <Magnum/MeshTools/Transform.h>
 #include <Magnum/Timeline.h>
+#include <Magnum/Trade/MeshData.h>
 #ifdef CORRADE_TARGET_EMSCRIPTEN
 #include <Magnum/Platform/EmscriptenApplication.h>
 #else
@@ -22,21 +25,120 @@
 #include <Magnum/Primitives/Cube.h>
 #include <Magnum/Primitives/UVSphere.h>
 #include <Magnum/SceneGraph/Camera.h>
-#include <Magnum/SceneGraph/Scene.h>
 #include <Magnum/Shaders/PhongGL.h>
-#include <Magnum/Trade/MeshData.h>
+
+#include <box3d/box3d.h>
+#include <thread>
+
+#include "Box3DIntegration/Converters.h"
+#include "Box3DIntegration/DebugDraw.h"
 
 namespace GraphicsPlayground {
 
 using namespace Magnum;
 using namespace Math::Literals;
 
-typedef SceneGraph::Object<SceneGraph::MatrixTransformation3D> Object3D;
-typedef SceneGraph::Scene<SceneGraph::MatrixTransformation3D> Scene3D;
+constexpr Int BoxGridSize = 2;
+
+constexpr Float BoxHalfExtent = 0.5f;
+constexpr Float SphereRadius = 0.5f;
+constexpr Float GroundHalfExtent = 4.0f;
+
+constexpr Float BoxMass = 0.5f;
+constexpr Float BoxDensity =
+    BoxMass / (8.0f * BoxHalfExtent * BoxHalfExtent * BoxHalfExtent);
+
+constexpr Float SphereMass = 5.0f;
+constexpr Float SphereVolume = (4.0f / 3.0f) * Constants::pi() * SphereRadius *
+                               SphereRadius * SphereRadius;
+constexpr Float SphereDensity = SphereMass / SphereVolume;
+
+constexpr Float BoxFriction = 0.5f;
+constexpr Float SphereFriction = 1.0f;
+constexpr Float SphereRollingResistance = 0.1f;
+
+constexpr Float BoxRestitution = 0.0f;
+constexpr Float SphereRestitution = 0.0f;
+
+constexpr Float MaxBodySimDistance = 100.0f;
+constexpr Float FixedSimulationDt = 1.0f / 60.0f;
+constexpr Int MaxSimulationStepsPerFrame = 4;
+
+namespace {
+
+struct InstanceData {
+    Matrix4 transformationMatrix;
+    Matrix3x3 normalMatrix;
+    Color3 color;
+};
+
+struct Body {
+    b3BodyId id;
+    Float scale;
+    Color3 color;
+    bool isBox;
+};
+
+b3BodyId createBody(const b3WorldId worldId, const bool isStatic,
+                    const Vector3 &position, const bool customGravity = false) {
+    b3BodyDef bodyDef = b3DefaultBodyDef();
+    bodyDef.type = isStatic ? b3_staticBody : b3_dynamicBody;
+    bodyDef.position = static_cast<b3Pos>(position);
+    if (customGravity) {
+        bodyDef.gravityScale = 0.0f;
+        bodyDef.enableSleep = false;
+    }
+
+    return b3CreateBody(worldId, &bodyDef);
+}
+
+b3BodyId addBox(Containers::Array<Body> &bodies, const b3WorldId worldId,
+                const b3BoxHull &boxHull, const Float halfExtent,
+                const Color3 &color, const bool isStatic = false,
+                const Vector3 &position = {}) {
+    b3BodyId bodyId = createBody(worldId, isStatic, position);
+    if (!b3Body_IsValid(bodyId))
+        return b3_nullBodyId;
+
+    b3ShapeDef shapeDef = b3DefaultShapeDef();
+    if (!isStatic)
+        shapeDef.density = BoxDensity;
+    shapeDef.baseMaterial.friction = BoxFriction;
+    shapeDef.baseMaterial.restitution = BoxRestitution;
+
+    b3CreateHullShape(bodyId, &shapeDef, &boxHull.base);
+
+    arrayAppend(bodies, InPlaceInit, bodyId, halfExtent, color, true);
+    return bodyId;
+}
+
+b3BodyId addSphere(Containers::Array<Body> &bodies, const b3WorldId worldId,
+                   const Float radius, const Color3 &color,
+                   const Vector3 &position = {},
+                   const bool customGravity = false) {
+    b3BodyId bodyId = createBody(worldId, false, position, customGravity);
+    if (!b3Body_IsValid(bodyId))
+        return b3_nullBodyId;
+
+    b3ShapeDef shapeDef = b3DefaultShapeDef();
+    shapeDef.density = SphereDensity;
+    shapeDef.baseMaterial.friction = SphereFriction;
+    shapeDef.baseMaterial.restitution = SphereRestitution;
+    shapeDef.baseMaterial.rollingResistance = SphereRollingResistance;
+
+    b3Sphere sphere{{0.0f, 0.0f, 0.0f}, radius};
+    b3CreateSphereShape(bodyId, &shapeDef, &sphere);
+
+    arrayAppend(bodies, InPlaceInit, bodyId, radius, color, false);
+    return bodyId;
+}
+
+}  // namespace
 
 class Application : public Platform::Application {
  public:
     explicit Application(const Arguments &arguments);
+    ~Application();
 
  private:
     void viewportEvent(ViewportEvent &event) override;
@@ -50,43 +152,43 @@ class Application : public Platform::Application {
     void drawEvent() override;
     void showMenu();
 
+    bool handleMovementKey(Key key, bool pressed);
+
+    bool _moveForward{};
+    bool _moveBackward{};
+    bool _moveLeft{};
+    bool _moveRight{};
+
     ImGuiIntegration::Context _imgui{NoCreate};
 
-    Color4 _clearColor = 0x000000ff_rgbaf;
+    Color4 _clearColor{0x000000ff_rgbaf};
 
     GL::Mesh _box{NoCreate}, _sphere{NoCreate};
     GL::Buffer _boxInstanceBuffer{NoCreate}, _sphereInstanceBuffer{NoCreate};
     Shaders::PhongGL _shader{NoCreate};
-    BulletIntegration::DebugDraw _debugDraw{NoCreate};
+    Box3DIntegration::DebugDraw _debugDraw{NoCreate};
     Containers::Array<InstanceData> _boxInstanceData, _sphereInstanceData;
+    Containers::Array<Body> _bodies;
 
-    btDbvtBroadphase _bBroadphase;
-    btDefaultCollisionConfiguration _bCollisionConfig;
-    btCollisionDispatcher _bDispatcher{&_bCollisionConfig};
-    btSequentialImpulseConstraintSolver _bSolver;
+    /* Box3D world */
+    b3WorldId _worldId{b3_nullWorldId};
+    b3BoxHull _boxHull;
+    b3BoxHull _groundHull;
+    Float _simulationAccumulator{};
 
-    /* The world has to live longer than the scene because RigidBody
-       instances have to remove themselves from it on destruction */
-    btDiscreteDynamicsWorld _bWorld{&_bDispatcher, &_bBroadphase, &_bSolver,
-                                    &_bCollisionConfig};
-
-    Scene3D _scene;
-    SceneGraph::Camera3D *_camera;
-    SceneGraph::DrawableGroup3D _drawables;
+    OrbitCamera _orbitCamera;
+    SceneGraph::Camera3D _camera{_orbitCamera};
     Timeline _timeline;
 
-    OrbitCamera *_orbitCamera;
+    MovingSphere _ball;
+    Vector2 _playerInput{};
+    Vector2 _cameraInput{};
+    Vector3 _upAxis{Vector3::yAxis()};
 
-    MovingSphere *_ball;
-    Vector3 _playerInput;
-    Vector2 _cameraInput;
     bool _desiredJump{false};
 
-    GravityBox *_gravityBox;
-
-    btBoxShape _bBoxShape{{0.5f, 0.5f, 0.5f}};
-    btSphereShape _bSphereShape{0.5f};
-    btBoxShape _bGroundShape{{4.0f, 4.0f, 4.0f}};
+    GravityBox _gravityBox{19.62f, Vector3{4.0f, 4.0f, 4.0f}, 0.0f, 0.0f, 8.0f,
+                           12.0f};
 
     bool _showMenu{false}, _drawCubes{true}, _drawDebug{true};
 };
@@ -100,7 +202,7 @@ Application::Application(const Arguments &arguments)
         Configuration conf;
         conf.setTitle("Graphics playground")
             .setSize(conf.size(), dpiScaling)
-            .setWindowFlags(Configuration::WindowFlag::Resizable);
+            .setWindowFlags(WindowFlag::Resizable);
         GLConfiguration glConf;
         glConf.setSampleCount(dpiScaling.max() < 2.0f ? 8 : 2);
         if (!tryCreate(conf, glConf))
@@ -129,9 +231,7 @@ Application::Application(const Arguments &arguments)
         GL::Renderer::BlendFunction::OneMinusSourceAlpha);
 
     /* Camera setup */
-    _orbitCamera = new OrbitCamera{&_scene};
-    (_camera = new SceneGraph::Camera3D(*_orbitCamera))
-        ->setAspectRatioPolicy(SceneGraph::AspectRatioPolicy::Extend)
+    _camera.setAspectRatioPolicy(SceneGraph::AspectRatioPolicy::Extend)
         .setProjectionMatrix(
             Matrix4::perspectiveProjection(60.0_degf, 1.0f, 0.3f, 100.0f))
         .setViewport(GL::defaultFramebuffer.viewport().size());
@@ -162,48 +262,48 @@ Application::Application(const Arguments &arguments)
     GL::Renderer::enable(GL::Renderer::Feature::PolygonOffsetFill);
     GL::Renderer::setPolygonOffset(2.0f, 0.5f);
 
-    /* Bullet setup */
-    _debugDraw = BulletIntegration::DebugDraw{};
-    _debugDraw.setMode(BulletIntegration::DebugDraw::Mode::DrawWireframe);
-    _bWorld.setDebugDrawer(&_debugDraw);
+    /* Box3D setup */
+    b3WorldDef worldDef = b3DefaultWorldDef();
+    worldDef.gravity = {0.0f, -9.81f, 0.0f};
+#if defined(CORRADE_TARGET_EMSCRIPTEN) && !defined(__EMSCRIPTEN_PTHREADS__)
+    worldDef.workerCount = 1;
+#else
+    unsigned int concurrency = std::thread::hardware_concurrency();
+    worldDef.workerCount = concurrency > 1 ? concurrency - 1 : 1;
+#endif
+    worldDef.enableSleep = true;
+    _worldId = b3CreateWorld(&worldDef);
+
+    _debugDraw.create();
+
+    /* Precompute collision shapes */
+    _boxHull = b3MakeBoxHull(BoxHalfExtent, BoxHalfExtent, BoxHalfExtent);
+    _groundHull =
+        b3MakeBoxHull(GroundHalfExtent, GroundHalfExtent, GroundHalfExtent);
 
     /* Create the ground */
-    auto *ground = new RigidBody{&_scene, 0.0f, &_bGroundShape, _bWorld};
-    new ColoredDrawable{*ground, _boxInstanceData, 0xffffff_rgbf,
-                        Matrix4::scaling({4.0f, 4.0f, 4.0f}), _drawables};
+    addBox(_bodies, _worldId, _groundHull, GroundHalfExtent, 0xffffff_rgbf,
+           true);
 
     /* Create boxes with random colors */
     Deg hue = 42.0_degf;
-    for (Int i = 0; i != 2; ++i) {
-        for (Int j = 0; j != 2; ++j) {
-            for (Int k = 0; k != 2; ++k) {
-                auto *o = new RigidBody{&_scene, 1.0f, &_bBoxShape, _bWorld};
-                o->rigidBody().setGravity(btVector3{0.0, -10, 0.0f});
-                o->translate({i - 2.0f, j + 4.0f, k - 2.0f});
-                o->syncPose();
-                new ColoredDrawable{
-                    *o, _boxInstanceData,
-                    Color3::fromHsv({hue += 137.5_degf, 0.75f, 0.9f}),
-                    Matrix4::scaling(Vector3{0.5f}), _drawables};
+    for (Int i = 0; i != BoxGridSize; ++i) {
+        for (Int j = 0; j != BoxGridSize; ++j) {
+            for (Int k = 0; k != BoxGridSize; ++k) {
+                Vector3 position{static_cast<Float>(i) - BoxGridSize,
+                                 static_cast<Float>(j) + GroundHalfExtent +
+                                     BoxHalfExtent,
+                                 static_cast<Float>(k) - BoxGridSize};
+                addBox(_bodies, _worldId, _boxHull, BoxHalfExtent,
+                       Color3::fromHsv({hue += 137.5_degf, 0.75f, 0.9f}), false,
+                       position);
             }
         }
     }
 
-    _ball = new MovingSphere{&_scene, &_bSphereShape, _bWorld};
-    _ball->translate({0.0f, 4.0f, 0.0f});
-    _ball->rigidBody().setFriction(1.0f);
-    _ball->rigidBody().setRollingFriction(0.1f);
-    _ball->rigidBody().setSpinningFriction(0.1f);
-
-    /* Has to be done explicitly after the translate() above, as Magnum ->
-       Bullet updates are implicitly done only for kinematic bodies */
-    _ball->syncPose();
-
-    new ColoredDrawable{*_ball, _sphereInstanceData, 0x220000_rgbf,
-                        Matrix4::scaling(Vector3{0.5f}), _drawables};
-
-    _gravityBox = new GravityBox(19.62f, Vector3{4.0f, 4.0f, 4.0f}, 0.0f, 0.0f,
-                                 8.0f, 12.0f);
+    _ball = MovingSphere{
+        addSphere(_bodies, _worldId, SphereRadius, 0x220000_rgbf,
+                  {0.0f, GroundHalfExtent + SphereRadius, 0.0f}, true)};
 
     /* Start the timer, loop at 60 Hz max */
 #ifndef CORRADE_TARGET_EMSCRIPTEN
@@ -211,6 +311,11 @@ Application::Application(const Arguments &arguments)
     setMinimalLoopPeriod(16.0_msec);
 #endif
     _timeline.start();
+}
+
+Application::~Application() {
+    if (b3World_IsValid(_worldId))
+        b3DestroyWorld(_worldId);
 }
 
 void Application::viewportEvent(ViewportEvent &event) {
@@ -222,7 +327,7 @@ void Application::viewportEvent(ViewportEvent &event) {
                     event.windowSize(), event.framebufferSize());
 
     /* Recompute the camera's projection matrix */
-    _camera->setViewport(event.framebufferSize());
+    _camera.setViewport(event.framebufferSize());
 }
 
 void Application::drawEvent() {
@@ -236,49 +341,97 @@ void Application::drawEvent() {
     else if (!ImGui::GetIO().WantTextInput && isTextInputActive())
         stopTextInput();
 
-    /* Housekeeping: remove any objects which are far away from the origin */
-    for (Object3D *obj = _scene.children().first(); obj;) {
-        Object3D *next = obj->nextSibling();
-        if (obj->transformation().translation().dot() > 100 * 100)
-            delete obj;
+    /* Advance physics using a fixed timestep */
+    Float frameDt = Math::max(0.0f, _timeline.previousFrameDuration());
+    _simulationAccumulator =
+        Math::min(_simulationAccumulator + frameDt,
+                  FixedSimulationDt * MaxSimulationStepsPerFrame);
 
-        obj = next;
+    b3BodyId bodyId = _ball.bodyId();
+
+    while (_simulationAccumulator >= FixedSimulationDt) {
+        /* Get position of the sphere */
+        Vector3 spherePosition{b3Body_GetPosition(bodyId)};
+
+        /* Get gravity and up-pointing vector */
+        Vector3 gravity = _gravityBox.getGravity(spherePosition, &_upAxis);
+
+        /* Set gravity of the sphere */
+        Float mass = b3Body_GetMass(bodyId);
+        b3Body_ApplyForceToCenter(bodyId, static_cast<b3Vec3>(gravity * mass),
+                                  true);
+
+        /* Adjust velocity of the sphere */
+        _ball.adjustVelocity(FixedSimulationDt,
+                             _orbitCamera.transformationMatrix(), _playerInput,
+                             _upAxis);
+
+        /* Jump if needed */
+        if (_desiredJump) {
+            _desiredJump = false;
+            _ball.jump(gravity, _upAxis);
+        }
+
+        b3World_Step(_worldId, FixedSimulationDt, 4);
+        _simulationAccumulator -= FixedSimulationDt;
     }
 
-    /* Step bullet simulation */
-    _bWorld.stepSimulation(_timeline.previousFrameDuration(), 5);
-
-    /* Get position of the sphere */
-    const Vector3 spherePosition =
-        Vector3{_ball->rigidBody().getCenterOfMassPosition()};
-
-    /* Get gravity and up-pointing vector */
-    Vector3 upAxis;
-    Vector3 gravity = _gravityBox->getGravity(spherePosition, &upAxis);
-
-    /* Set gravity of the sphere */
-    _ball->rigidBody().setGravity(btVector3{gravity});
-
-    /* Adjust velocity of the sphere */
-    _ball->adjustVelocity(_timeline, _orbitCamera->transformationMatrix(),
-                          _playerInput, upAxis);
-
-    /* Jump if needed */
-    if (_desiredJump) {
-        _desiredJump = false;
-        _ball->jump(gravity, upAxis);
-    }
+    /* Get the position after the physics update */
+    Vector3 spherePosition{b3Body_GetPosition(bodyId)};
+    _gravityBox.getGravity(spherePosition, &_upAxis);
 
     /* Keep the camera focused on the sphere */
-    _orbitCamera->focus(_timeline, _cameraInput, spherePosition, upAxis);
+    _orbitCamera.focus(frameDt, _cameraInput, spherePosition, _upAxis);
+    _cameraInput = {};
 
     if (_drawCubes) {
         /* Populate instance data with transformations and colors */
         arrayClear(_boxInstanceData);
         arrayClear(_sphereInstanceData);
-        _camera->draw(_drawables);
+    }
 
-        _shader.setProjectionMatrix(_camera->projectionMatrix());
+    if (_drawDebug)
+        _debugDraw.setTransformationProjectionMatrix(
+            _camera.projectionMatrix() * _camera.cameraMatrix());
+
+    /* Single pass over the Box3D bodies */
+    for (std::size_t i = 0; i != _bodies.size();) {
+        Body &body = _bodies[i];
+
+        Matrix4 transformation =
+            Matrix4::from(Quaternion{b3Body_GetRotation(body.id)}.toMatrix(),
+                          Vector3{b3Body_GetPosition(body.id)});
+
+        /* Remove any objects which are far away from the origin */
+        Vector3 pos = transformation.translation();
+        if (body.isBox && pos.dot() > MaxBodySimDistance * MaxBodySimDistance) {
+            b3DestroyBody(body.id);
+            arrayRemoveUnordered(_bodies, i);
+            continue;
+        }
+
+        if (_drawCubes) {
+            Matrix4 t = _camera.cameraMatrix() * transformation *
+                        Matrix4::scaling(Vector3{body.scale});
+            arrayAppend(body.isBox ? _boxInstanceData : _sphereInstanceData,
+                        InPlaceInit, t, t.normalMatrix(), body.color);
+        }
+
+        if (_drawDebug) {
+            _debugDraw.drawAxes(transformation, 0.6f);
+
+            if (body.isBox)
+                _debugDraw.drawWireframeBox(transformation,
+                                            Vector3{body.scale});
+            else
+                _debugDraw.drawWireframeSphere(transformation, body.scale);
+        }
+
+        ++i;
+    }
+
+    if (_drawCubes) {
+        _shader.setProjectionMatrix(_camera.projectionMatrix());
 
         /* Upload instance data to the GPU (orphaning the previous buffer
            contents) and draw all cubes in one call, and all spheres (if any)
@@ -294,19 +447,12 @@ void Application::drawEvent() {
         _shader.draw(_sphere);
     }
 
-    /* Debug draw. If drawing on top of cubes, avoid flickering by setting
-       depth function to <= instead of just <. */
+    /* Debug draw */
     if (_drawDebug) {
-        if (_drawCubes)
-            GL::Renderer::setDepthFunction(
-                GL::Renderer::DepthFunction::LessOrEqual);
-
-        _debugDraw.setTransformationProjectionMatrix(
-            _camera->projectionMatrix() * _camera->cameraMatrix());
-        _bWorld.debugDrawWorld();
-
-        if (_drawCubes)
-            GL::Renderer::setDepthFunction(GL::Renderer::DepthFunction::Less);
+        b3DebugDraw draw = _debugDraw.debugDraw();
+        draw.drawShapes = false;
+        b3World_Draw(_worldId, &draw, UINT64_MAX);
+        _debugDraw.flush();
     }
 
     /* Menu for parameters */
@@ -336,39 +482,58 @@ void Application::drawEvent() {
     redraw();
 }
 
+bool Application::handleMovementKey(Key key, bool pressed) {
+    /* clang-format off */
+    switch (key) {
+        case Key::Up:    case Key::W: _moveForward  = pressed; break;
+        case Key::Down:  case Key::S: _moveBackward = pressed; break;
+        case Key::Left:  case Key::A: _moveLeft     = pressed; break;
+        case Key::Right: case Key::D: _moveRight    = pressed; break;
+        default: return false;
+    }
+    /* clang-format on */
+
+    Vector2 input{
+        static_cast<Float>(_moveRight) - static_cast<Float>(_moveLeft),
+        static_cast<Float>(_moveBackward) - static_cast<Float>(_moveForward)};
+
+    /* Normalize diagonal movement */
+    if (input.dot() > 1.0f)
+        input = input.normalized();
+
+    _playerInput = input;
+    return true;
+}
+
 void Application::keyPressEvent(KeyEvent &event) {
-    /* Movement */
-    if (event.key() == Key::Up || event.key() == Key::W) {
-        _playerInput.z() = -1.0f;
-    } else if (event.key() == Key::Left || event.key() == Key::A) {
-        _playerInput.x() = -1.0f;
-    } else if (event.key() == Key::Down || event.key() == Key::S) {
-        _playerInput.z() = 1.0f;
-    } else if (event.key() == Key::Right || event.key() == Key::D) {
-        _playerInput.x() = 1.0f;
-    } else if (event.key() == Key::Space) {
-        /* TODO(kleisauke): Fix jump behavior */
-        /*_desiredJump ^= true;*/
-    } else if (event.key() == Key::F10) { /* Show menu */
-        _showMenu ^= true;
-    } else if (!_imgui.handleKeyPressEvent(event))
+    if (_imgui.handleKeyPressEvent(event) ||
+        ImGui::GetIO().WantCaptureKeyboard) {
+        event.setAccepted();
         return;
+    }
+
+    /* Movement */
+    if (!handleMovementKey(event.key(), true)) {
+        if (event.key() == Key::Space) {
+            /* TODO(kleisauke): Fix jump behavior */
+            /*_desiredJump = true;*/
+        } else if (event.key() == Key::F10) { /* Show menu */
+            _showMenu ^= true;
+        } else {
+            return;
+        }
+    }
 
     event.setAccepted();
 }
 
 void Application::keyReleaseEvent(KeyEvent &event) {
-    /* Movement */
-    if (event.key() == Key::Up || event.key() == Key::W ||
-        event.key() == Key::Down || event.key() == Key::S) {
-        _playerInput.z() = 0.0f;
-    } else if (event.key() == Key::Left || event.key() == Key::A ||
-               event.key() == Key::Right || event.key() == Key::D) {
-        _playerInput.x() = 0.0f;
-    } else if (!_imgui.handleKeyReleaseEvent(event))
-        return;
+    bool imguiHandled = _imgui.handleKeyReleaseEvent(event);
+    bool movementChanged = handleMovementKey(event.key(), false);
 
-    event.setAccepted();
+    if (movementChanged || event.key() == Key::Space || imguiHandled ||
+        ImGui::GetIO().WantCaptureKeyboard)
+        event.setAccepted();
 }
 
 void Application::pointerPressEvent(PointerEvent &event) {
@@ -387,10 +552,8 @@ void Application::pointerMoveEvent(PointerMoveEvent &event) {
         return;
     }
 
-    constexpr Float angleScale = 0.01f;
-    const Float angleX = event.relativePosition().x() * angleScale;
-    const Float angleY = event.relativePosition().y() * angleScale;
-    _cameraInput = Vector2{angleY, angleX};
+    Vector2 delta = event.relativePosition();
+    _cameraInput += {delta.y(), delta.x()};
 
     event.setAccepted();
 }

@@ -1,15 +1,13 @@
 #include "MovingSphere.h"
 
-#include <Magnum/BulletIntegration/Integration.h>
 #include <Magnum/Math/Functions.h>
+
+#include "Box3DIntegration/Converters.h"
 
 namespace GraphicsPlayground {
 
 constexpr Float MaxSpeed = 5.0f;
-
 constexpr Float MaxAcceleration = 10.0f;
-constexpr Float MaxAirAcceleration = 0.0f;
-
 constexpr Float JumpHeight = 2.0f;
 
 namespace {
@@ -19,17 +17,11 @@ Vector3 projectedDirectionOntoNormalized(Vector3 direction, Vector3 normal) {
 }
 
 /* Returns a copy of vector with its length clamped to maxLength */
-Vector3 clampLength(Vector3 vector, Float maxLength) {
+Vector2 clampLength(Vector2 vector, Float maxLength) {
     Float dot = vector.dot();
     if (dot > maxLength * maxLength) {
         Float length = std::sqrt(dot);
-
-        Float normalizedX = vector.x() / length;
-        Float normalizedY = vector.y() / length;
-        Float normalizedZ = vector.z() / length;
-        return Vector3{normalizedX * maxLength, 
-                       normalizedY * maxLength,
-                       normalizedZ * maxLength};
+        return vector * (maxLength / length);
     }
 
     return vector;
@@ -37,49 +29,42 @@ Vector3 clampLength(Vector3 vector, Float maxLength) {
 
 }  // namespace
 
-MovingSphere::MovingSphere(Object3D *parent, btCollisionShape *bShape,
-                           btDynamicsWorld &bWorld)
-    : RigidBody(parent, 5.0f, bShape, bWorld) {}
+MovingSphere::MovingSphere(b3BodyId bodyId) : _bodyId{bodyId} {}
 
-void MovingSphere::adjustVelocity(const Timeline &timeline,
-                                  const Matrix4 &playerInputSpace,
-                                  const Vector3 &playerInput,
-                                  const Vector3 &upAxis) {
+void MovingSphere::adjustVelocity(Float dt, const Matrix4 &playerInputSpace,
+                                  const Vector2 &playerInput,
+                                  const Vector3 &upAxis) const {
     Float acceleration = MaxAcceleration;
     Float speed = MaxSpeed;
 
-    Vector3 velocity = Vector3{rigidBody().getLinearVelocity()};
+    Vector3 velocity{b3Body_GetLinearVelocity(_bodyId)};
 
     Vector3 xAxis =
         projectedDirectionOntoNormalized(playerInputSpace.right(), upAxis);
     Vector3 zAxis =
         projectedDirectionOntoNormalized(playerInputSpace.backward(), upAxis);
 
-    Vector3 adjustment;
-    adjustment.x() = playerInput.x() * speed - Math::dot(velocity, xAxis);
-    adjustment.z() = playerInput.z() * speed - Math::dot(velocity, zAxis);
+    Vector2 adjustment{playerInput.x() * speed - Math::dot(velocity, xAxis),
+                       playerInput.y() * speed - Math::dot(velocity, zAxis)};
+    adjustment = clampLength(adjustment, acceleration * dt);
+    velocity += xAxis * adjustment.x() + zAxis * adjustment.y();
 
-    adjustment = clampLength(adjustment,
-                             acceleration * timeline.previousFrameDuration());
-
-    velocity += xAxis * adjustment.x() + zAxis * adjustment.z();
-
-    rigidBody().setLinearVelocity(btVector3{velocity});
+    b3Body_SetLinearVelocity(_bodyId, static_cast<b3Vec3>(velocity));
 }
 
-void MovingSphere::jump(const Vector3 &gravity, const Vector3 &upAxis) {
+void MovingSphere::jump(const Vector3 &gravity, const Vector3 &upAxis) const {
     Vector3 jumpDirection = upAxis;
-    Float jumpSpeed = std::sqrt(2.0f * gravity.dot() * JumpHeight);
+    Float jumpSpeed = std::sqrt(2.0f * gravity.length() * JumpHeight);
 
-    Vector3 velocity = Vector3{rigidBody().getLinearVelocity()};
-
+    Vector3 velocity{b3Body_GetLinearVelocity(_bodyId)};
     Float alignedSpeed = Math::dot(velocity, jumpDirection);
-    if (alignedSpeed > 0.0f) {
-        jumpSpeed = Math::max(jumpSpeed - alignedSpeed, 0.0f);
-    }
-    Vector3 impulse = jumpDirection * jumpSpeed;
 
-    rigidBody().applyCentralImpulse(btVector3{impulse});
+    Float velocityChange = Math::max(jumpSpeed - alignedSpeed, 0.0f);
+    Vector3 impulse =
+        jumpDirection * (b3Body_GetMass(_bodyId) * velocityChange);
+
+    b3Body_ApplyLinearImpulseToCenter(_bodyId, static_cast<b3Vec3>(impulse),
+                                      true);
 }
 
 }  // namespace GraphicsPlayground

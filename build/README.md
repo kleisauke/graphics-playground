@@ -5,9 +5,9 @@
 ### Docker (preferred method)
 
 ```bash
-docker run -it --rm -v $(pwd):/src docker.io/emscripten/emsdk:4.0.23 ./build.sh --build-type MinSizeRel
-docker run --network host --rm -v $(pwd):/src docker.io/emscripten/emsdk:4.0.23 emrun --port 8080 --no_browser /src
-# Visit http://localhost:8080/dist/playground.html
+docker run -it --rm -v $(pwd):/src docker.io/emscripten/emsdk:7.0.5 ./build.sh --build-type MinSizeRel
+docker run --network host --rm -v $(pwd):/src docker.io/emscripten/emsdk:7.0.5 emrun --port 8080 --no_browser /src
+# Visit http://localhost:8080/dist
 ```
 
 ### Locally (on Linux)
@@ -42,7 +42,7 @@ Then build and run with:
 ```bash
 ./build.sh --build-type MinSizeRel
 emrun --port 8080 --no_browser .
-# Visit http://localhost:8080/dist/playground.html
+# Visit http://localhost:8080/dist
 ```
 
 ## Windows (with MSVC)

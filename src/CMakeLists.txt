@@ -5,10 +5,7 @@ find_package(Magnum REQUIRED
     SceneGraph
     Shaders
     Trade)
-find_package(MagnumIntegration REQUIRED
-    Bullet
-    ImGui)
-find_package(Bullet REQUIRED Dynamics)
+find_package(MagnumIntegration REQUIRED ImGui)
 
 if (EMSCRIPTEN)
     find_package(Magnum REQUIRED EmscriptenApplication)
@@ -23,17 +20,10 @@ endif ()
 
 add_executable(playground WIN32
     Application.cpp
-    ColoredDrawable.cpp
-    ColoredDrawable.h
     GravityBox.cpp
-    GravityBox.h
-    InstanceData.h
     MovingSphere.cpp
-    MovingSphere.h
     OrbitCamera.cpp
-    OrbitCamera.h
-    Rigidbody.cpp
-    Rigidbody.h)
+    Box3DIntegration/DebugDraw.cpp)
 target_link_libraries(playground PRIVATE
     Corrade::Main
     Magnum::Application
@@ -44,8 +34,7 @@ target_link_libraries(playground PRIVATE
     Magnum::SceneGraph
     Magnum::Shaders
     Magnum::Trade
-    MagnumIntegration::Bullet
-    Bullet::Dynamics
+    box3d::box3d
     MagnumIntegration::ImGui)
 
 # Emscripten-specific options
@@ -59,7 +48,7 @@ if (EMSCRIPTEN)
         --shell-file=${CMAKE_CURRENT_SOURCE_DIR}/shell.html
         -sTEXTDECODER=2
         -sMALLOC=emmalloc
-        -sALLOW_MEMORY_GROWTH=1
+        -sALLOW_MEMORY_GROWTH
         -sENVIRONMENT=web
         -sMIN_WEBGL_VERSION=2
         -sMIN_CHROME_VERSION=91
@@ -68,13 +57,18 @@ if (EMSCRIPTEN)
         -sFILESYSTEM=0
         -sAUTO_JS_LIBRARIES=0
         -sAUTO_NATIVE_LIBRARIES=0
-        -sDISABLE_EXCEPTION_THROWING=1
-        $<$<CONFIG:Debug>:-gsource-map -sASSERTIONS=1>
+        -sDISABLE_EXCEPTION_THROWING
+        $<$<CONFIG:Debug>:-gsource-map -sASSERTIONS>
         $<$<CONFIG:Release>:-sASSERTIONS=0 --closure 1>
         $<$<CONFIG:MinSizeRel>:-Oz -sASSERTIONS=0 --closure 1>)
     install(FILES
         $<TARGET_FILE_DIR:playground>/playground.js
         $<TARGET_FILE_DIR:playground>/playground.wasm
+        DESTINATION dist
+        COMPONENT playground)
+    install(FILES
         $<TARGET_FILE_DIR:playground>/playground.html
-        DESTINATION dist COMPONENT playground)
+        DESTINATION dist
+        COMPONENT playground
+        RENAME index.html)
 endif ()

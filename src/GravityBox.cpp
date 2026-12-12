@@ -25,7 +25,7 @@ GravityBox::GravityBox(Float gravity, const Vector3 &boundaryDistance,
     _outerFalloffFactor = 1.0f / (_outerFalloffDistance - _outerDistance);
 }
 
-Vector3 GravityBox::getGravity(const Vector3 &position) {
+Vector3 GravityBox::getGravity(const Vector3 &position) const {
     Vector3 vector{};
 
     int outside = 0;
@@ -54,16 +54,14 @@ Vector3 GravityBox::getGravity(const Vector3 &position) {
     }
 
     if (outside > 0) {
-        Float distance = outside == 1
-                             ? Math::abs(vector.x() + vector.y() + vector.z())
-                             : vector.length();
-        if (distance > _outerFalloffDistance) {
+        Float distance = vector.length();
+        if (distance > _outerFalloffDistance)
             return Vector3{};
-        }
+
         Float g = _gravity / distance;
-        if (distance > _outerDistance) {
+        if (distance > _outerDistance)
             g *= 1.0f - (distance - _outerDistance) * _outerFalloffFactor;
-        }
+
         return g * vector;
     }
 
@@ -72,37 +70,32 @@ Vector3 GravityBox::getGravity(const Vector3 &position) {
     distances.y() = _boundaryDistance.y() - Math::abs(position.y());
     distances.z() = _boundaryDistance.z() - Math::abs(position.z());
 
-    if (distances.x() < distances.y()) {
-        if (distances.x() < distances.z()) {
-            vector.x() = getGravityComponent(position.x(), distances.x());
-        } else {
-            vector.z() = getGravityComponent(position.z(), distances.z());
-        }
-    } else if (distances.y() < distances.z()) {
+    if (distances.x() < distances.y() && distances.x() < distances.z())
+        vector.x() = getGravityComponent(position.x(), distances.x());
+    else if (distances.y() < distances.z())
         vector.y() = getGravityComponent(position.y(), distances.y());
-    } else {
+    else
         vector.z() = getGravityComponent(position.z(), distances.z());
-    }
 
     return vector;
 }
 
 Float GravityBox::getGravityComponent(Float coordinate, Float distance) const {
-    if (distance > _innerFalloffDistance) {
+    if (distance > _innerFalloffDistance)
         return 0.0f;
-    }
+
     Float g = _gravity;
-    if (distance > _innerDistance) {
+    if (distance > _innerDistance)
         g *= 1.0f - (distance - _innerDistance) * _innerFalloffFactor;
-    }
+
     return coordinate > 0.0f ? -g : g;
 }
 
-Vector3 GravityBox::getGravity(const Vector3 &position, Vector3 *upAxis) {
+Vector3 GravityBox::getGravity(const Vector3 &position, Vector3 *upAxis) const {
     Vector3 g = getGravity(position);
-    if (upAxis != nullptr) {
+    if (upAxis && g.dot() > 1.0e-8f)
         *upAxis = -g.normalized();
-    }
+
     return g;
 }
 
